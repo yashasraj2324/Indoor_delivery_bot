@@ -26,7 +26,9 @@ from app.auth.service import (
     authenticate_user,
     blacklist_token,
     check_rate_limit,
+    clear_login_failures,
     get_rate_limit_ttl,
+    record_failed_login,
     is_blacklisted,
     is_session_revoked,
     revoke_session,
@@ -165,6 +167,22 @@ def _client_ip(request: Request) -> str:
 # ---------------------------------------------------------------------------
 
 
+async def _note_login_failure(redis, ip: str) -> None:
+    """Count a failed login for the rate limiter; a Redis hiccup must not turn into a 500."""
+    try:
+        await record_failed_login(redis, ip)
+    except Exception:
+        logger.warning("Could not record the failed login for the rate limiter")
+
+
+async def _clear_login_failures(redis, ip: str) -> None:
+    """A correct login clears the failures; if Redis is unavailable the login still succeeds."""
+    try:
+        await clear_login_failures(redis, ip)
+    except Exception:
+        logger.warning("Could not clear the login failures for the rate limiter")
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(
     body: LoginRequest,
@@ -182,7 +200,8 @@ async def login(
     ip = _client_ip(request)
 
     try:
-        allowed = await check_rate_limit(redis, ip)
+        # read-only here: only FAILED logins are counted (below), so correct logins never lock you out
+        allowed = await check_rate_limit(redis, ip, consume=False)
     except Exception:
         if settings.RATE_LIMIT_FAIL_OPEN:
             logger.warning("Rate limiter unavailable; allowing login (fail-open demo mode)")
@@ -210,6 +229,7 @@ async def login(
     user = await authenticate_user(db, body.email, body.password)
 
     if user is None:
+        await _note_login_failure(redis, ip)
         await _log_event(
             db,
             "auth.login_failed",
@@ -234,6 +254,7 @@ async def login(
             detail={"error": "INVALID_CREDENTIALS"},
         )
 
+    await _clear_login_failures(redis, ip)
     session_id = str(uuid4())
     access_token = create_access_token(str(user.id), user.email, user.role.value, session_id)
     refresh_token, _jti = create_refresh_token(str(user.id), session_id)

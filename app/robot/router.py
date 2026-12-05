@@ -14,16 +14,17 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_admin
 from app.core.config import settings
-from app.db.models import Robot, User
+from app.db.models import EventSeverity, Robot, User
 from app.db.session import get_db
-from app.robot.client import Esp32Client, RobotUnavailable
+from app.events.service import log_event
+from app.robot.client import Esp32Client, RobotCommandError, RobotUnavailable
 from app.robot.routes import build_route_payload
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,25 @@ class DriveRequest(BaseModel):
 
 class SpeedRequest(BaseModel):
     value: int = Field(..., ge=100, le=255)
+
+
+# The route controls of the rover console. Deliberately NOT here: estop / reset (they have their own
+# safety endpoints), delivery (the delivery lifecycle owns it) and confirm (it completes a delivery and
+# may only follow the recipient's verification).
+ROUTE_ACTIONS = frozenset(
+    {"record", "save", "replay", "pause", "resume", "cancel", "return", "select", "delete"}
+)
+_NEEDS_SLOT = frozenset({"select", "delete"})
+
+
+class RouteActionRequest(BaseModel):
+    i: int | None = Field(default=None, ge=0, le=4, description="route slot 0-4 (select, delete)")
+    dest: str | None = Field(
+        default=None,
+        max_length=14,
+        pattern=r"^[A-Za-z0-9 _-]*$",       # the firmware's own cleanName() rule
+        description="name for save",
+    )
 
 
 def _client_for(robot: Robot) -> Esp32Client:
@@ -163,3 +183,89 @@ async def set_rover_speed(
             detail={"error": "ROBOT_UNREACHABLE", "message": str(exc)},
         ) from exc
     return {"ok": True, "speed": body.value, "result": result}
+
+
+@router.post("/actions/{name}")
+async def route_action(
+    name: str,
+    body: RouteActionRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    admin: User = _require_admin,
+) -> dict[str, Any]:
+    """Record, save, replay, pause, resume, stop, return home, select or delete a route.
+
+    The same commands the rover's own dashboard sends, but through the backend so each one is
+    audited. A refusal from the rover (for example "Stop current operation first") comes back as
+    409 with the rover's own message.
+    """
+    if name not in ROUTE_ACTIONS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "UNKNOWN_ACTION"})
+    params: dict[str, Any] = {}
+    if name in _NEEDS_SLOT:
+        if body.i is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail={"error": "SLOT_REQUIRED"}
+            )
+        params["i"] = body.i
+    if name == "save" and body.dest:
+        params["dest"] = body.dest.strip()
+
+    robot = await _first_robot(db)
+    if robot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "ROBOT_NOT_FOUND"})
+    client = _client_for(robot)
+    try:
+        result = await client.action(name, **params)
+    except RobotCommandError as exc:
+        await _audit_action(db, robot, admin, name, params, ok=False, note=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "ROVER_REFUSED", "message": str(exc)},
+        ) from exc
+    except RobotUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "ROBOT_UNREACHABLE", "message": str(exc)},
+        ) from exc
+    await _audit_action(db, robot, admin, name, params, ok=True)
+    return {"ok": True, "action": name, "result": result}
+
+
+async def _audit_action(
+    db: AsyncSession, robot: Robot, admin: User, name: str, params: dict[str, Any], *, ok: bool, note: str | None = None
+) -> None:
+    payload: dict[str, Any] = {"params": params, "ok": ok}
+    if note:
+        payload["note"] = note
+    await log_event(
+        db,
+        type=f"robot.{name}",
+        severity=EventSeverity.INFO if ok else EventSeverity.WARN,
+        robot_id=str(robot.id),
+        user_id=str(admin.id),
+        payload=payload,
+    )
+    # A refusal raises an HTTP error right after this, and get_db rolls back when a request errors,
+    # so commit now or the audit row for the refused command would be lost.
+    await db.commit()
+
+
+@router.get("/camera/frame.jpg")
+async def camera_frame(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _admin: User = _require_admin,
+) -> Response:
+    """The newest JPEG from the phone mounted on the rover (about 3 frames a second at best)."""
+    robot = await _first_robot(db)
+    if robot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "ROBOT_NOT_FOUND"})
+    try:
+        frame = await _client_for(robot).phone_frame()
+    except RobotUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "ROBOT_UNREACHABLE", "message": str(exc)},
+        ) from exc
+    if frame is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "NO_CAMERA_FRAME"})
+    return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

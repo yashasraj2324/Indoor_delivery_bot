@@ -32,6 +32,18 @@ class RobotCommandError(RobotUnavailable):
     """Raised when the rover answers but reports ``ok: false``."""
 
 
+def _refusal_message(response: httpx.Response) -> str | None:
+    """The firmware's own text when it refuses a command, or None for anything else."""
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if isinstance(data, dict) and data.get("ok") is False:
+        text = str(data.get("msg") or data.get("message") or "").strip()
+        return text or "Rover rejected command"
+    return None
+
+
 def _reason(exc: Exception) -> str:
     """Human readable cause. httpx connect errors carry an empty message."""
     detail = str(exc).strip()
@@ -47,11 +59,13 @@ class Esp32Client:
         timeout: float | None = None,
         api_user: str | None = None,
         api_password: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = (base_url or settings.ROBOT_BASE_URL).rstrip("/")
         self.timeout = timeout or settings.ROBOT_HTTP_TIMEOUT_S
         self.api_user = api_user
         self.api_password = api_password
+        self._transport = transport     # tests inject a fake rover here
 
     # ------------------------------------------------------------------
     # Transport
@@ -60,12 +74,14 @@ class Esp32Client:
     def _client(self) -> httpx.AsyncClient:
         auth = None
         if self.api_user:
-            auth = httpx.DigestAuth(self.api_user, self.api_password or "")
+            # The ESP32 WebServer challenges with BASIC_AUTH; Digest never succeeds against it.
+            auth = httpx.BasicAuth(self.api_user, self.api_password or "")
         return httpx.AsyncClient(
             base_url=self.base_url,
             timeout=self.timeout,
             auth=auth,
             headers={"Accept": "application/json"},
+            transport=self._transport,
         )
 
     async def _get(self, path: str, **params: Any) -> Any:
@@ -76,6 +92,9 @@ class Esp32Client:
             raise RobotUnavailable(f"Rover unreachable at {self.base_url}: {_reason(exc)}") from exc
 
         if response.status_code >= 400:
+            refusal = _refusal_message(response)
+            if refusal:
+                raise RobotCommandError(refusal, status_code=response.status_code)
             raise RobotUnavailable(
                 f"Rover returned HTTP {response.status_code} for {path}",
                 status_code=response.status_code,
@@ -131,6 +150,21 @@ class Esp32Client:
     async def route_map(self, slot: int) -> dict[str, Any]:
         data = await self._get("/api/map", i=int(slot))
         return data if isinstance(data, dict) else {}
+
+    async def phone_frame(self) -> bytes | None:
+        """The newest JPEG the mounted phone posted, or None when there is none yet."""
+        try:
+            async with self._client() as client:
+                response = await client.get("/phoneframe.jpg")
+        except httpx.HTTPError as exc:
+            raise RobotUnavailable(f"Rover unreachable at {self.base_url}: {_reason(exc)}") from exc
+        if response.status_code == 404 or not response.content:
+            return None
+        body = response.content
+        # a JPEG starts with FF D8; anything else is an error page, and 64 KB is the firmware's own cap
+        if response.status_code != 200 or len(body) > 64 * 1024 or body[:2] != b"\xff\xd8":
+            raise RobotUnavailable("Rover returned an invalid camera frame")
+        return body
 
     async def qr(self) -> dict[str, Any]:
         data = await self._get("/api/qr")

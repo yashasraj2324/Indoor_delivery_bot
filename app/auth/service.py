@@ -91,10 +91,12 @@ async def revoke_session(redis: Redis, session_id: str, ttl_seconds: int) -> Non
 # ---------------------------------------------------------------------------
 
 
-async def check_rate_limit(redis: Redis, ip: str) -> bool:
+async def check_rate_limit(redis: Redis, ip: str, *, consume: bool = True) -> bool:
     """
     Return True if the IP is allowed to attempt login (under the limit).
-    Increment the attempt counter; set expiry on first attempt.
+    With consume=True (the default) the attempt is counted and the expiry is set on the first one.
+    With consume=False the counter is only read, so a login can count FAILED attempts only
+    (see record_failed_login / clear_login_failures).
 
     Raises categorized errors so the caller can distinguish:
       - AuthenticationError: bad password in env (REDIS_URL credentials)
@@ -102,6 +104,9 @@ async def check_rate_limit(redis: Redis, ip: str) -> bool:
         (e.g. `redis://` URL where provider requires `rediss://`)
     """
     key = f"{_RATE_LIMIT_PREFIX}{ip}"
+    if not consume:
+        raw = await redis.get(key)
+        return int(raw or 0) < settings.AUTH_RATE_LIMIT_MAX_ATTEMPTS
     try:
         count = await redis.incr(key)
     except redis_async.exceptions.AuthenticationError:
@@ -118,6 +123,19 @@ async def check_rate_limit(redis: Redis, ip: str) -> bool:
     if count == 1:
         await redis.expire(key, settings.AUTH_RATE_LIMIT_WINDOW_S)
     return count <= settings.AUTH_RATE_LIMIT_MAX_ATTEMPTS
+
+
+async def record_failed_login(redis: Redis, ip: str) -> None:
+    """Count one failed login for this IP (the window starts at the first failure)."""
+    key = f"{_RATE_LIMIT_PREFIX}{ip}"
+    count = await redis.incr(key)
+    if count == 1:
+        await redis.expire(key, settings.AUTH_RATE_LIMIT_WINDOW_S)
+
+
+async def clear_login_failures(redis: Redis, ip: str) -> None:
+    """A successful login clears the failures, so correct logins never lock the user out."""
+    await redis.delete(f"{_RATE_LIMIT_PREFIX}{ip}")
 
 
 async def get_rate_limit_ttl(redis: Redis, ip: str) -> int:

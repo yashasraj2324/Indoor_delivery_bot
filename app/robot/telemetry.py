@@ -57,6 +57,21 @@ _ACTIVE_DELIVERY_STATES = {
 }
 
 
+def redact_receiver_code(payload: dict) -> dict:
+    """A copy of the rover's report without the receiver's one-time code and token.
+
+    The rover shows that code to the person receiving the parcel. The backend only needs the
+    `verified` flag, so the code is not stored in `robots.telemetry_json` and not broadcast to
+    dashboards. The input is left untouched (the delivery sync still reads the original).
+    """
+    block = payload.get("d")
+    if not isinstance(block, dict):
+        return payload
+    clean = dict(payload)
+    clean["d"] = {k: v for k, v in block.items() if k not in ("otp", "token")}
+    return clean
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -304,7 +319,7 @@ class TelemetryPoller:
             robot.pose_y = y
             robot.pose_theta = theta
             robot.firmware_version = str(payload.get("fw") or robot.firmware_version or "")
-            robot.telemetry_json = payload
+            robot.telemetry_json = redact_receiver_code(payload)   # the one-time code must not sit in the database
 
             # Keep cached safety state in sync so mode switches and E-stop
             # validation reflect the rover's real state.
@@ -360,7 +375,7 @@ class TelemetryPoller:
                     "obstacle_threshold_cm": payload.get("th"),
                     "route_count": len(payload.get("dests") or []),
                     "selected_route": payload.get("dest"),
-                    "delivery": payload.get("d"),
+                    "delivery": redact_receiver_code(payload).get("d"),
                     "qr": payload.get("q"),
                     "counters": payload.get("cnt"),
                     "wifi_clients": payload.get("cli"),
