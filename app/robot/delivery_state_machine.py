@@ -18,14 +18,9 @@ from app.db.models import Delivery, DeliveryStatus, EventSeverity
 from app.db.session import AsyncSessionLocal
 from app.events.service import log_event
 from app.nav2.bridge import GoalResult, GoalStatus, Nav2Bridge, Pose
-from app.delivery.state_machine import InvalidTransitionError
+from app.delivery.state_machine import InvalidTransitionError  # shared class: main.py maps it to HTTP 422
 
 logger = logging.getLogger(__name__)
-
-
-class InvalidTransitionError(Exception):
-    """Raised when an invalid state transition is attempted."""
-    pass
 
 
 def _utcnow() -> datetime:

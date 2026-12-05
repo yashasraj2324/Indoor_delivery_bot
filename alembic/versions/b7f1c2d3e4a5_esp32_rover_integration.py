@@ -1,7 +1,7 @@
 """ESP32 rover integration, SUPER_ADMIN, groups and route-slot destinations
 
 Revision ID: b7f1c2d3e4a5
-Revises: 340c2e71c85c
+Revises: 72c1a5e9d031
 Create Date: 2026-12-04 17:20:00.000000
 
 Adds everything the backend needs to drive the current SMART-MATE rover:
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "b7f1c2d3e4a5"
-down_revision: Union[str, None] = "340c2e71c85c"
+down_revision: Union[str, None] = "72c1a5e9d031"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

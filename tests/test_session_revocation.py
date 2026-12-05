@@ -114,12 +114,14 @@ async def test_logout_revokes_access_and_refresh_and_blocks_outstanding_ticket(m
 
 
 @pytest.mark.asyncio
-async def test_authentication_and_ticket_operations_fail_closed_when_redis_is_down():
+async def test_authentication_and_ticket_operations_fail_closed_when_redis_is_down(monkeypatch):
     admin = SimpleNamespace(id="admin-1", is_active=True, role=UserRole.ADMIN)
     token = create_access_token(admin.id, "admin@example.test", "ADMIN", "session-down")
     from fastapi.security import HTTPAuthorizationCredentials
     redis = FakeRedis()
     redis.fail = True
+    # Without this the websocket path would talk to whatever real Redis is on localhost:6379.
+    monkeypatch.setattr(dashboard_router, "get_redis", AsyncMock(return_value=redis))
 
     with pytest.raises(HTTPException) as auth_error:
         await get_current_session(

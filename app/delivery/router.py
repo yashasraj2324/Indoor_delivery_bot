@@ -349,6 +349,8 @@ async def create_delivery(
             "source_id": request.source_id,
         },
     )
+    # get_db only commits after the response is sent, so a dispatch request sent straight away got 404.
+    await db.commit()
     return _serialize(delivery)
 
 
