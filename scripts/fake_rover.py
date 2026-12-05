@@ -20,8 +20,10 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import sys
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -37,11 +39,36 @@ RECORDING = "RECORDING"
 PLAYING = "PLAYING"
 
 
+# Routes whose recording passed several marker rooms (the firmware stores each one as a checkpoint step).
+ROUTE_ROOMS = {2: [21, 22, 23]}
+
+
+def marker_frame_jpeg(room: int | None) -> bytes | None:
+    """A 320x240 frame like the mounted phone posts: a floor and, when room is given, that room's ArUco marker.
+
+    Needs OpenCV and the backend's marker code; returns None when they are not importable.
+    """
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import cv2
+        import numpy as np
+        from app.robot.markers import aruco_image
+    except Exception:
+        return None
+    frame = np.full((240, 320), 140, np.uint8)
+    if room is not None and room > 0:
+        marker = cv2.resize(aruco_image(room, 420), (120, 120), interpolation=cv2.INTER_AREA)
+        frame[60:180, 100:220] = marker
+    ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    return jpg.tobytes() if ok else None
+
+
 class FakeRover:
     """Stateful stand-in for the rover's delivery machinery."""
 
-    def __init__(self, drive_seconds: float = 2.0, wait_seconds: float = 120.0) -> None:
+    def __init__(self, drive_seconds: float = 2.0, wait_seconds: float = 120.0, show_marker: bool = True) -> None:
         self.lock = threading.RLock()
+        self.show_marker = show_marker              # False: the camera never sees the destination's marker
         self.drive_seconds = drive_seconds
         self.wait_seconds = wait_seconds
 
@@ -66,7 +93,7 @@ class FakeRover:
         self.routes = [
             {"i": 0, "n": "Home", "c": 14, "q": 1, "r": 0},
             {"i": 1, "n": "Lab", "c": 9, "q": 0, "r": 1},
-            {"i": 2, "n": "Office", "c": 17, "q": 2, "r": 2},
+            {"i": 2, "n": "Office", "c": 17, "q": 3, "r": 23},
             {"i": 3, "n": "Store", "c": 8, "q": 0, "r": 3},
             {"i": 4, "n": "Kitchen", "c": 11, "q": 1, "r": 4},
         ]
@@ -305,9 +332,26 @@ class FakeRover:
                 "n": route["n"],
                 "steps": steps,
                 "path": path,
-                "cps": [{"x": x, "y": y, "room": route["r"], "step": steps - 1}] if route["q"] else [],
+                "cps": self._checkpoints(slot, route, x, y),
                 "end": [round(x, 1), round(y, 1)],
             }
+
+    def _checkpoints(self, slot: int, route: dict, end_x: float, end_y: float) -> list[dict]:
+        rooms = ROUTE_ROOMS.get(slot)
+        if rooms:
+            steps = route["c"]
+            return [
+                {"x": 10.0 * s, "y": 0.0, "room": room, "step": s}
+                for room, s in zip(rooms, [steps // 4, steps // 2, steps - 1])
+            ]
+        return [{"x": end_x, "y": end_y, "room": route["r"], "step": route["c"] - 1}] if route["q"] else []
+
+    def camera_frame(self) -> bytes | None:
+        """The mounted phone's view: the marker of the room the rover is waiting at, when it is waiting."""
+        with self.lock:
+            route = self._route(self.selected)
+            room = route["r"] if (self.state == WAITING and route is not None and self.show_marker) else None
+        return marker_frame_jpeg(room)
 
     def _path_for(self, slot: int) -> list[tuple[float, float]]:
         """Polyline of a route in centimetres, built the same way as the firmware."""
@@ -403,6 +447,17 @@ class Handler(BaseHTTPRequestHandler):
                 slot = -1
             self._send_json(rover.route_map(slot))
             return
+        if parsed.path == "/phoneframe.jpg":
+            frame = rover.camera_frame()
+            if frame is None:
+                self._send_json({"ok": False, "msg": "No frame"}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(frame)))
+            self.end_headers()
+            self.wfile.write(frame)
+            return
         if parsed.path == "/api/qr":
             self._send_json(rover.qr())
             return
@@ -438,9 +493,10 @@ def main() -> None:
     parser.add_argument("--wait-seconds", type=float, default=120.0)
     parser.add_argument("--user", default=None)
     parser.add_argument("--password", default=None)
+    parser.add_argument("--no-marker", action="store_true", help="the camera never shows the destination's ArUco marker")
     args = parser.parse_args()
 
-    rover = FakeRover(drive_seconds=args.drive_seconds, wait_seconds=args.wait_seconds)
+    rover = FakeRover(drive_seconds=args.drive_seconds, wait_seconds=args.wait_seconds, show_marker=not args.no_marker)
     Handler.rover = rover
     Handler.user = args.user
     Handler.password = args.password

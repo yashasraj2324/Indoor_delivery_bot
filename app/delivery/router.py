@@ -41,7 +41,9 @@ from app.delivery.state_machine import DeliveryStateMachine, InvalidTransitionEr
 from app.events.service import log_event
 from app.robot.bridge import Esp32RouteBridge
 from app.robot.delivery_state_machine import Esp32DeliveryStateMachine
+from app.robot.capabilities import rover_capabilities
 from app.robot.client import Esp32Client, RobotUnavailable
+from app.robot.stops import route_end_orders
 
 router = APIRouter(prefix="/deliveries", tags=["Deliveries"])
 delivery_state_machine: DeliveryStateMachine | None = None
@@ -204,6 +206,11 @@ def _serialize(delivery: Delivery) -> dict[str, Any]:
         "loading_confirmed_at": delivery.loading_confirmed_at.isoformat()
         if delivery.loading_confirmed_at
         else None,
+        # advisory ArUco check of the camera at arrival: VERIFIED, NOT_SEEN, SKIPPED, or null (not run yet)
+        "marker_check": delivery.marker_check,
+        "marker_checked_at": delivery.marker_checked_at.isoformat()
+        if delivery.marker_checked_at
+        else None,
     }
 
 
@@ -308,6 +315,14 @@ async def create_delivery(
         if dest.route_slot is None and source.map_id != dest.map_id:
             raise HTTPException(status_code=409, detail={"error": "LOCATIONS_DIFFERENT_MAPS"})
 
+    if dest.stop_room is not None and dest.route_slot is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "STOP_NOT_RECORDED",
+                "message": "This stop has no recorded route yet. Record a route past its marker first.",
+            },
+        )
     if dest.route_slot is not None:
         if not 0 <= dest.route_slot <= 4:
             raise HTTPException(status_code=422, detail={"error": "INVALID_ROUTE_SLOT"})
@@ -315,6 +330,19 @@ async def create_delivery(
             raise HTTPException(status_code=422, detail={"error": "DESTINATION_NOT_ON_THIS_ROBOT"})
     if dest.route_slot is None and dest.map_id is None:
         raise HTTPException(status_code=409, detail={"error": "DESTINATION_CONFIGURATION_INVALID"})
+    if dest.route_map_id is not None and dest.stop_order is not None:
+        end_order = (await route_end_orders(db, str(robot.id))).get(str(dest.route_map_id))
+        if end_order is not None and dest.stop_order < end_order and not (await rover_capabilities(robot))["multi_stop"]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "error": "STOP_NEEDS_FIRMWARE",
+                    "message": (
+                        "This stop is in the middle of a recorded route. The rover firmware must be updated "
+                        "before it can stop there. Deliveries to the route's last stop work now."
+                    ),
+                },
+            )
     if request.recipient_id and await db.get(User, request.recipient_id) is None:
         raise HTTPException(status_code=404, detail={"error": "RECIPIENT_NOT_FOUND"})
 

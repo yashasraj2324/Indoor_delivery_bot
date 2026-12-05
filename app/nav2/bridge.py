@@ -53,6 +53,7 @@ class Pose:
     y: float
     theta: float
     route_slot: int | None = None
+    stop_room: int | None = None      # ESP32: stop at this marker room instead of the route end (needs firmware multi_stop)
     home: bool = False
 
     def to_rosbridge_pose(self) -> dict[str, Any]:

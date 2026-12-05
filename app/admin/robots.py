@@ -50,7 +50,8 @@ from app.db.models import (
 from app.db.session import get_db
 from app.events.service import log_event
 from app.robot.client import Esp32Client, RobotUnavailable
-from app.robot.routes import build_route_payload, sync_routes
+from app.robot.mapping import route_list
+from app.robot.routes import build_route_payload, fetch_route_maps, sync_routes_with_stops
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -328,7 +329,11 @@ async def sync_robot_routes(
             detail={"error": "ROBOT_UNREACHABLE", "message": str(exc)},
         ) from exc
 
-    destinations = await sync_routes(db, robot, info=info, status=status_payload)
+    routes = route_list(info) or route_list(status_payload)
+    maps = await fetch_route_maps(client, routes)
+    destinations, stop_result = await sync_routes_with_stops(
+        db, robot, info=info, status=status_payload, maps=maps
+    )
     return {
         "robot_id": str(robot.id),
         "routes": len(destinations),
@@ -336,6 +341,11 @@ async def sync_robot_routes(
             {"id": str(d.id), "name": d.name, "route_slot": d.route_slot}
             for d in destinations
         ],
+        "route_maps": stop_result.route_maps,
+        "stops": stop_result.stops,
+        "created_stops": stop_result.created,
+        "retired_stops": stop_result.retired,
+        "notes": stop_result.notes,
     }
 
 

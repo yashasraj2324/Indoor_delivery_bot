@@ -14,13 +14,39 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.db.models import Delivery, DeliveryStatus, EventSeverity
+from app.db.models import Delivery, DeliveryStatus, Destination, EventSeverity, Robot
 from app.db.session import AsyncSessionLocal
 from app.events.service import log_event
 from app.nav2.bridge import GoalResult, GoalStatus, Nav2Bridge, Pose
 from app.delivery.state_machine import InvalidTransitionError  # shared class: main.py maps it to HTTP 422
 
 logger = logging.getLogger(__name__)
+
+
+async def _stop_room_to_visit(db: AsyncSession, robot_id: Any, dest: Any) -> int | None:
+    """The marker room to stop at, or None when the destination is the route's end (the normal case).
+
+    A stop in the middle of a recorded route can only be served by a firmware that advertises
+    ``multi_stop``; without it the rover would drive past the stop to the route end, so refuse instead.
+    """
+    from sqlalchemy import func
+
+    if dest is None or dest.stop_room is None or dest.route_map_id is None or dest.stop_order is None:
+        return None
+    end_order = await db.scalar(
+        select(func.max(Destination.stop_order)).where(Destination.route_map_id == dest.route_map_id)
+    )
+    if end_order is None or dest.stop_order >= end_order:
+        return None
+    robot = await db.get(Robot, str(robot_id))
+    from app.robot.capabilities import rover_capabilities
+
+    if robot is None or not (await rover_capabilities(robot))["multi_stop"]:
+        raise InvalidTransitionError(
+            "This stop is in the middle of a recorded route. The rover firmware has to be updated before it can "
+            "stop there (see docs/FIRMWARE_MULTI_STOP_SPEC.md)."
+        )
+    return dest.stop_room
 
 
 def _utcnow() -> datetime:
@@ -75,6 +101,7 @@ class Esp32DeliveryStateMachine:
                 y=dest.y,
                 theta=dest.theta,
                 route_slot=dest.route_slot,
+                stop_room=await _stop_room_to_visit(db, delivery.robot_id, dest),
             )
 
             # Record transition and update status BEFORE sending goal to avoid race conditions
@@ -126,6 +153,7 @@ class Esp32DeliveryStateMachine:
                 y=dest.y if dest else 0.0,
                 theta=dest.theta if dest else 0.0,
                 route_slot=dest.route_slot if dest else None,
+                stop_room=await _stop_room_to_visit(db, delivery.robot_id, dest) if dest else None,
             )
             goal_id = await self._bridge.send_goal(nav_pose, delivery_id)
             delivery.nav_goal_id = goal_id

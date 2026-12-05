@@ -21,6 +21,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
@@ -301,6 +302,15 @@ class Destination(Base):
     route_steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     route_checkpoints: Mapped[int | None] = mapped_column(Integer, nullable=True)
     route_room: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A recording can pass several marker rooms. Each room is a stop = one destination of the route map.
+    route_map_id: Mapped[uuid.UUID | None] = mapped_column(
+        CHAR(36),
+        ForeignKey("route_maps.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    stop_room: Mapped[int | None] = mapped_column(Integer, nullable=True)    # marker number, 1-999 (0 = dock)
+    stop_order: Mapped[int | None] = mapped_column(Integer, nullable=True)   # 0 = first stop on the route
+    marker_id: Mapped[int | None] = mapped_column(Integer, nullable=True)    # ArUco id, defaults to stop_room
     x: Mapped[float] = mapped_column(FLOAT, nullable=False, default=0.0)
     y: Mapped[float] = mapped_column(FLOAT, nullable=False, default=0.0)
     theta: Mapped[float] = mapped_column(FLOAT, nullable=False, default=0.0)
@@ -328,6 +338,37 @@ class Destination(Base):
         Index("ix_destinations_map_id", "map_id"),
         Index("ix_destinations_robot_id", "robot_id"),
         Index("ix_destinations_route_slot", "robot_id", "route_slot"),
+        Index("ix_destinations_route_map_id", "route_map_id"),
+        UniqueConstraint("route_map_id", "stop_room", name="uq_destinations_route_map_room"),
+    )
+
+
+class RouteMap(Base):
+    """One recorded route of a rover (a route slot) with its polyline and the marker rooms it passes.
+
+    The firmware keeps the timed steps; this row keeps what the backend needs to draw a floor plan:
+    the dead-reckoned polyline (cm) and the checkpoints ``[{x, y, room, step}]``.
+    """
+
+    __tablename__ = "route_maps"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        CHAR(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    robot_id: Mapped[uuid.UUID] = mapped_column(
+        CHAR(36), ForeignKey("robots.id", ondelete="CASCADE"), nullable=False
+    )
+    route_slot: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    steps: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    path_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    checkpoints_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    __table_args__ = (
+        UniqueConstraint("robot_id", "route_slot", name="uq_route_maps_robot_slot"),
     )
 
 
@@ -387,6 +428,11 @@ class Delivery(Base):
         Boolean, nullable=False, default=False
     )
     verification_method: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # ArUco check of the mounted phone's camera at arrival: VERIFIED, NOT_SEEN or SKIPPED. Advisory only.
+    marker_check: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    marker_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

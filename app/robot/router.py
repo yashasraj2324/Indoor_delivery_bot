@@ -19,11 +19,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_admin
+from app.auth.dependencies import get_current_user, require_admin
 from app.core.config import settings
 from app.db.models import EventSeverity, Robot, User
 from app.db.session import get_db
 from app.events.service import log_event
+from app.robot.aruco import detect_ids
+from app.robot.capabilities import rover_capabilities
 from app.robot.client import Esp32Client, RobotCommandError, RobotUnavailable
 from app.robot.routes import build_route_payload
 
@@ -269,3 +271,38 @@ async def camera_frame(
     if frame is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "NO_CAMERA_FRAME"})
     return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+
+@router.get("/capabilities")
+async def capabilities(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """What the rover's firmware supports. `multi_stop` is false for firmware 2.1: a recorded route can only
+    be delivered to its end. Any signed-in user may read this (the app needs it to grey out stops)."""
+    robot = await _first_robot(db)
+    if robot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "ROBOT_NOT_FOUND"})
+    return await rover_capabilities(robot, _client_for(robot))
+
+
+@router.get("/camera/markers")
+async def camera_markers(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _admin: User = _require_admin,
+) -> dict[str, Any]:
+    """ArUco marker ids in the newest camera frame: a quick way to check a marker is placed where the camera sees it."""
+    robot = await _first_robot(db)
+    if robot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "ROBOT_NOT_FOUND"})
+    try:
+        frame = await _client_for(robot).phone_frame()
+    except RobotUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "ROBOT_UNREACHABLE", "message": str(exc)},
+        ) from exc
+    if frame is None:
+        return {"frame": False, "ids": []}
+    return {"frame": True, "ids": detect_ids(frame)}

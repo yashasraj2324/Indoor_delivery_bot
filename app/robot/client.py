@@ -203,6 +203,8 @@ class Esp32Client:
     async def return_home(self) -> Any:
         return await self.action("return")
 
-    async def dispatch_route(self, slot: int, delivery_ref: str) -> Any:
+    async def dispatch_route(self, slot: int, delivery_ref: str, stop_room: int | None = None) -> Any:
         await self.action("select", i=int(slot))
-        return await self.action("delivery", ref=delivery_ref)
+        # `to` is only sent for a stop in the middle of the route; the current firmware ignores it, a firmware
+        # with multi_stop (docs/FIRMWARE_MULTI_STOP_SPEC.md) drives to that marker room and waits there.
+        return await self.action("delivery", ref=delivery_ref, to=stop_room)

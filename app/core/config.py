@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     ROBOT_COMMAND_CHANNEL_ENABLED: bool = False
     ROBOT_COMMAND_TTL_S: float = 15.0
     ROBOT_COMMAND_ACK_TIMEOUT_S: float = 5.0
+    # ArUco check of the mounted phone's camera when a delivery arrives (advisory, never blocks a delivery).
+    ARUCO_ENABLED: bool = True
+    ARUCO_VERIFY_TIMEOUT_S: float = 15.0
 
     @model_validator(mode="after")
     def validate_robot_freshness_thresholds(self) -> "Settings":

@@ -29,6 +29,7 @@ from app.db.session import AsyncSessionLocal, close_database
 from app.events.router import router as events_router
 from app.mapping.router import router as mapping_router
 from app.network import router as network_router
+from app.robot.route_maps_router import router as route_maps_router
 from app.robot.router import router as robot_console_router
 from app.safety.router import router as safety_router
 
@@ -61,6 +62,7 @@ app.include_router(destinations_router)
 app.include_router(safety_router)
 app.include_router(delivery_router)
 app.include_router(robot_console_router)
+app.include_router(route_maps_router)
 app.include_router(network_router)
 
 

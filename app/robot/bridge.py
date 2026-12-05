@@ -59,7 +59,7 @@ class Esp32RouteBridge(Nav2Bridge):
                     raise RobotUnavailable(
                         "Destination has no route_slot; sync routes from the rover first"
                     )
-                await client.dispatch_route(pose.route_slot, delivery_id)
+                await client.dispatch_route(pose.route_slot, delivery_id, stop_room=pose.stop_room)
                 logger.info(
                     "ESP32 route slot %s started for delivery %s",
                     pose.route_slot,

@@ -11,5 +11,8 @@ pydantic[email]==2.9.2
 websockets==13.1
 python-multipart==0.0.12
 httpx==0.28.1
+opencv-python-headless==4.11.0.86
+numpy>=1.26,<3
+qrcode[pil]==8.2
 cryptography==43.0.3
 

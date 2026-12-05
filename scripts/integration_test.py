@@ -122,10 +122,13 @@ def main() -> int:
 
         destinations = client.get("/destinations").json()
         route_destinations = [d for d in destinations if d.get("route_slot") is not None]
-        check("route destinations synced", len(route_destinations) == 5, f"{len(route_destinations)} slots")
+        slots = {d["route_slot"] for d in route_destinations}   # one route can now hold several stops
+        check("route destinations synced", len(slots) == 5, f"{len(slots)} slots, {len(route_destinations)} destinations")
         if not route_destinations:
             return 1
-        destination = next(d for d in route_destinations if d["route_slot"] == 2)
+        # deliver to the route's last stop; mid-route stops need the firmware change (docs/FIRMWARE_MULTI_STOP_SPEC.md)
+        destination = next(d for d in route_destinations
+                           if d["route_slot"] == 2 and d.get("stop_state") in (None, "route_end"))
 
         # Book a delivery ----------------------------------------------------
         r = client.post(

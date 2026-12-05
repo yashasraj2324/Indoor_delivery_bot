@@ -30,6 +30,7 @@ from app.db.models import (
 from app.db.session import AsyncSessionLocal
 from app.dashboard.ws_hub import hub
 from app.events.service import log_event
+from app.robot.arrival_check import schedule_marker_check
 from app.robot.client import Esp32Client, RobotUnavailable
 from app.robot.mapping import (
     control_mode_from_status,
@@ -144,6 +145,7 @@ async def _sync_delivery(
         return
 
     changed = False
+    arrived_now = False
 
     if delivery.status == DeliveryStatus.GO_TO_SOURCE:
         # The rover waits at home; the package is loaded there. Once the
@@ -161,6 +163,7 @@ async def _sync_delivery(
         elif state in {"WAITING"} or block.get("left") == 0:
             _record(delivery, DeliveryStatus.ARRIVED, "rover waiting for recipient")
             changed = True
+            arrived_now = True
         elif state in {"IDLE", "HOME"} and not block.get("active") and not block.get("verified"):
             # The rover finished or was powered off mid-route. Do not claim
             # arrival; surface an operator-visible warning instead.
@@ -200,6 +203,8 @@ async def _sync_delivery(
     if changed:
         await db.commit()
         await _broadcast_delivery(delivery)
+        if arrived_now:
+            schedule_marker_check(str(delivery.id))    # advisory ArUco check, runs in the background
 
 
 class TelemetryPoller:
