@@ -220,8 +220,10 @@ async def route_action(
         result = await client.action(name, **params)
     except RobotCommandError as exc:
         await _audit_action(db, robot, admin, name, params, ok=False, note=str(exc))
+        # The rover's own status code is kept where it means something: 423 is
+        # "locked by the emergency stop", 409 is "the rover refused".
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=exc.status_code if exc.status_code == 423 else status.HTTP_409_CONFLICT,
             detail={"error": "ROVER_REFUSED", "message": str(exc)},
         ) from exc
     except RobotUnavailable as exc:

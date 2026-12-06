@@ -19,6 +19,7 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.db.models import (
+    ControlMode,
     Delivery,
     DeliveryStatus,
     Destination,
@@ -332,6 +333,12 @@ class TelemetryPoller:
 
             safety_manager._cache.current_mode = control_mode
             safety_manager._cache.current_safety_state = safety_state
+            # The firmware's own state decides when the rover is out of the
+            # emergency stop again. The flag used to be cleared only by an
+            # explicit mode call, so an app that never sets the mode would be
+            # told to re-select it forever.
+            if control_mode != ControlMode.STOPPED:
+                safety_manager._cache.needs_mode_reselection = False
 
             await db.commit()
             await db.refresh(robot)
@@ -377,6 +384,7 @@ class TelemetryPoller:
                     "rover_state": payload.get("state"),
                     "rover_mode": payload.get("mode"),
                     "front_distance_cm": payload.get("f"),
+                    "side_distance_cm": payload.get("s"),
                     "obstacle_threshold_cm": payload.get("th"),
                     "route_count": len(payload.get("dests") or []),
                     "selected_route": payload.get("dest"),
